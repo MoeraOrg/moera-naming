@@ -8,10 +8,8 @@ import jakarta.annotation.PostConstruct;
 import jakarta.inject.Inject;
 import jakarta.validation.Valid;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import org.moera.lib.jsonrpc.JsonRpcApiException;
 import org.moera.lib.jsonrpc.JsonRpcError;
-import org.moera.lib.jsonrpc.JsonRpcRequest;
 import org.moera.lib.jsonrpc.JsonRpcResponse;
 import org.moera.lib.jsonrpc.JsonRpcResultResponse;
 import org.moera.naming.Config;
@@ -23,11 +21,16 @@ import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 @RestController
 public class NamingController {
 
     private static final Logger log = LoggerFactory.getLogger(NamingController.class);
+
+    // moeralib's JsonRpcRequest uses Jackson 2 nodes, while Spring MVC binds requests with Jackson 3.
+    public record Request(Object id, String method, JsonNode params) {
+    }
 
     @Inject
     private Config config;
@@ -51,25 +54,25 @@ public class NamingController {
             value = "/moera-naming",
             consumes = {MediaType.APPLICATION_JSON_VALUE, "application/json-rpc"}
     )
-    public JsonRpcResponse naming(@Valid @RequestBody JsonRpcRequest request) {
+    public JsonRpcResponse naming(@Valid @RequestBody Request request) {
         networkLatency();
-        if (!(request.getId() instanceof String) && !(request.getId() instanceof Integer)) {
+        if (!(request.id() instanceof String) && !(request.id() instanceof Integer)) {
             throw new JsonRpcApiException(JsonRpcError.INVALID_REQUEST);
         }
-        exceptionsControllerAdvice.setRequestId(request.getId());
+        exceptionsControllerAdvice.setRequestId(request.id());
 
-        if (request.getMethod() == null) {
+        if (request.method() == null) {
             throw new JsonRpcApiException(JsonRpcError.INVALID_REQUEST);
         }
         for (Method method : namingService.getClass().getMethods()) {
-            if (!request.getMethod().equals(method.getName())) {
+            if (!request.method().equals(method.getName())) {
                 continue;
             }
             if (!method.isAnnotationPresent(JsonRpcMethod.class)) {
                 throw new JsonRpcApiException(JsonRpcError.METHOD_NOT_FOUND);
             }
-            JsonNode params = request.getParams();
-            if (method.getParameterCount() > 0 && params == null || !params.isObject() && !params.isArray()) {
+            JsonNode params = request.params();
+            if (params == null || !params.isContainer()) {
                 throw new JsonRpcApiException(JsonRpcError.METHOD_PARAMS_INVALID);
             }
             Object[] values = new Object[method.getParameterCount()];
@@ -77,7 +80,10 @@ public class NamingController {
                 for (int i = 0; i < method.getParameterCount(); i++) {
                     Parameter parameter = method.getParameters()[i];
                     JsonNode parameterNode = params.isObject() ? params.get(parameter.getName()) : params.get(i);
-                    String valueS = parameterNode.isNull() ? null : parameterNode.asText();
+                    if (parameterNode == null || parameterNode.isContainer()) {
+                        throw new JsonRpcApiException(JsonRpcError.METHOD_PARAMS_INVALID);
+                    }
+                    String valueS = parameterNode.asString(null);
                     Object value;
                     if (valueS == null) {
                         if (parameter.getType().isPrimitive()) {
@@ -104,7 +110,7 @@ public class NamingController {
                 throw new JsonRpcApiException(JsonRpcError.METHOD_PARAMS_INVALID);
             }
             try {
-                return new JsonRpcResultResponse(request.getId(), method.invoke(namingService, values));
+                return new JsonRpcResultResponse(request.id(), method.invoke(namingService, values));
             } catch (Exception e) {
                 if (
                     e instanceof InvocationTargetException ite
